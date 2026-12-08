@@ -191,22 +191,45 @@ class ApiClient {
   }
 
   /// POST /api/simulate with the photo + chosen treatments.
-  /// Returns the after-photo JPEG bytes. Without a gateway key the server
-  /// answers {"error": "not_ready"} — never a faked photo.
+  /// Returns the after-photo JPEG bytes. The backend answers JSON, not raw
+  /// JPEG: {"image": "data:image/jpeg;base64,...", ...} on success, or
+  /// {"error": ..., "message": ...} on failure — never a faked photo.
+  /// Without a gateway key the server answers {"error": "not_ready"}.
   Future<Uint8List> simulate(Uint8List jpegBytes, List<Map<String, dynamic>> treatments) async {
     final req = http.MultipartRequest('POST', _uri('/api/simulate'))
       ..fields['treatments'] = jsonEncode(treatments)
       ..files.add(http.MultipartFile.fromBytes('file', jpegBytes, filename: 'photo.jpg'));
     final streamed = await _send(req, const Duration(seconds: 180));
     final bytes = await streamed.stream.toBytes();
-    final contentType = streamed.headers['content-type'] ?? '';
-    if (streamed.statusCode != 200 || contentType.contains('application/json')) {
+    if (streamed.statusCode != 200) {
       final parsed = _tryParseJson(bytes);
       final msg = parsed is Map
           ? (parsed['message']?.toString() ?? parsed['error']?.toString() ?? '')
           : '';
       if (msg.isNotEmpty) throw ApiError(msg);
       throw ApiError('ساخت عکس «بعد» ناموفق بود (خطای ${streamed.statusCode}).');
+    }
+    final contentType = streamed.headers['content-type'] ?? '';
+    if (contentType.contains('application/json')) {
+      final parsed = _tryParseJson(bytes);
+      if (parsed is Map) {
+        final err = parsed['error']?.toString() ?? '';
+        if (err.isNotEmpty) {
+          throw ApiError(parsed['message']?.toString() ?? err);
+        }
+        final image = parsed['image']?.toString() ?? '';
+        if (image.isNotEmpty) {
+          // data:image/jpeg;base64,.... -> bytes after the comma.
+          final comma = image.indexOf(',');
+          final b64 = comma >= 0 ? image.substring(comma + 1) : image;
+          try {
+            return base64Decode(b64);
+          } catch (_) {
+            throw ApiError('پاسخ سرور قابل خواندن نبود.');
+          }
+        }
+      }
+      throw ApiError('پاسخ سرور قابل خواندن نبود.');
     }
     return bytes;
   }
